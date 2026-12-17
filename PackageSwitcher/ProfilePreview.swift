@@ -136,34 +136,40 @@ struct ProfilePreview: View {
     }
 
     var body: some View {
+        let surface = RoundedRectangle(cornerRadius: 10)
+        let rows = lines
+        let gutterWidth: CGFloat = mode == .diff ? 14 : CGFloat(max(2, String(rows.count).count)) * 9 + 8
         GeometryReader { geometry in
             ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(lines) { line in
-                        ProfilePreviewRow(line: line, mode: mode)
+                VStack(alignment: .leading, spacing: 0) {
+                    // Measure all lines with the same font, even when the widest is offscreen.
+                    Text(verbatim: content)
+                        .font(.system(.body, design: .monospaced))
+                        .fixedSize()
+                        .padding(.leading, gutterWidth + 8)
+                        .padding(.horizontal, 8)
+                        .hidden()
+                        .frame(height: 0)
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(rows) { line in
+                            ProfilePreviewRow(line: line, mode: mode, gutterWidth: gutterWidth)
+                        }
                     }
                 }
-                .textSelection(.enabled)
+                .frame(minWidth: max(geometry.size.width - 20, 0), alignment: .topLeading)
                 .padding(10)
-                .frame(
-                    minWidth: max(geometry.size.width - 20, 0),
-                    alignment: .topLeading
-                )
             }
             .environment(\.layoutDirection, .leftToRight)
         }
         .frame(minHeight: 130, idealHeight: 240, maxHeight: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
+        .clipShape(surface)
+        .background {
+            surface
                 .fill(Color(nsColor: .textBackgroundColor))
-                .overlay(Color.primary.opacity(0.025))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.primary.opacity(0.16), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .shadow(color: Color.black.opacity(0.18), radius: 18, x: 0, y: 7)
+                .overlay { surface.fill(Color.primary.opacity(0.025)) }
+                .shadow(color: Color.black.opacity(0.13), radius: 10, y: 4)
+        }
+        .overlay { surface.strokeBorder(Color.primary.opacity(0.16), lineWidth: 1) }
         .accessibilityIdentifier("profilePreviewCode")
     }
 }
@@ -171,6 +177,7 @@ struct ProfilePreview: View {
 private struct ProfilePreviewRow: View {
     let line: ProfilePreviewLine
     let mode: ProfilePreviewMode
+    let gutterWidth: CGFloat
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -178,17 +185,25 @@ private struct ProfilePreviewRow: View {
                 Text(line.marker ?? "")
                     .foregroundStyle(markerColor)
                     .fontWeight(.semibold)
-                    .frame(width: 14, alignment: .center)
+                    .frame(width: gutterWidth, alignment: .center)
+            } else {
+                Text(verbatim: String(line.id + 1))
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .padding(.trailing, 8)
+                    .frame(width: gutterWidth, alignment: .trailing)
             }
 
-            Text(line.displayText)
+            Text(verbatim: line.displayText)
                 .foregroundStyle(foregroundColor)
                 .fontWeight(fontWeight)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: true, vertical: false)
                 .frame(minHeight: 20, alignment: .leading)
         }
         .font(.system(.body, design: .monospaced))
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.vertical, 3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(backgroundColor, in: RoundedRectangle(cornerRadius: 5))
         .accessibilityElement(children: .ignore)
@@ -199,7 +214,7 @@ private struct ProfilePreviewRow: View {
     private var foregroundColor: Color {
         switch line.role {
         case .active:
-            return .accentColor
+            return .primary
         case .inactive, .diffHeader:
             return .secondary
         case .added, .removed:
@@ -222,7 +237,9 @@ private struct ProfilePreviewRow: View {
 
     private var fontWeight: Font.Weight {
         switch line.role {
-        case .active, .added, .removed:
+        case .active:
+            return .semibold
+        case .added, .removed:
             return .medium
         case .inactive, .neutral, .diffHeader:
             return .regular

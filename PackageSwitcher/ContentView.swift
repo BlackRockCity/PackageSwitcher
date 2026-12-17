@@ -10,19 +10,32 @@ import AppKit
 
 struct ContentView: View {
     private enum Layout {
-        static let collapsedWindowSize = NSSize(width: 760, height: 730)
+        static let minWidth: CGFloat = 760
         static let defaultExpandedWindowSize = NSSize(width: 900, height: 900)
-        static let minWidth = collapsedWindowSize.width
         static let idealWidth = defaultExpandedWindowSize.width
         static let expandedMinHeight: CGFloat = 944
-        static let expandedPreviewSectionMinHeight: CGFloat = 250
+
+        // WindowGroup extends the content view under the title bar. SwiftUI's
+        // measured layout excludes that area, even with .fullSizeContentView.
+        static func chromeHeight(of window: NSWindow) -> CGFloat {
+            window.frame.height - window.contentLayoutRect.height
+        }
+
+        static func minimumExpandedSize(for window: NSWindow) -> NSSize {
+            let availableHeight = window.screen?.visibleFrame.height ?? expandedMinHeight
+            return NSSize(width: minWidth, height: min(availableHeight, expandedMinHeight))
+        }
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var viewModel: PackageSwitcherViewModel
     @AppStorage("isProfilePreviewExpanded") private var isProfilePreviewExpanded = true
     @AppStorage("expandedWindowWidth") private var expandedWindowWidth = Double(Layout.defaultExpandedWindowSize.width)
     @AppStorage("expandedWindowHeight") private var expandedWindowHeight = Double(Layout.defaultExpandedWindowSize.height)
     @State private var hostingWindow: NSWindow?
+    @State private var collapsedContentHeight: CGFloat = 0
+    @State private var settledExpansion: Bool?
+    @State private var collapseStartFrame: NSRect?
 
     @MainActor
     init(viewModel: PackageSwitcherViewModel? = nil) {
@@ -30,141 +43,156 @@ struct ContentView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            VStack(alignment: .leading, spacing: 18) {
-                header
-                statusCard
-                profileRow
-                switchSection
-                actionSection
-                messagesSection
-                previewSection(
-                    minHeight: Layout.expandedPreviewSectionMinHeight
-                )
-                .frame(maxHeight: isProfilePreviewExpanded ? .infinity : nil)
-                .layoutPriority(isProfilePreviewExpanded ? 1 : 0)
-                if !isProfilePreviewExpanded {
-                    Spacer(minLength: 0)
-                }
-                supportFooter
-            }
-            .padding(24)
-            .frame(
-                minHeight: max(geometry.size.height - 48, 0),
-                alignment: .top
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
+        let minimumHeight = minimumContentHeight
+        let locked = !isProfilePreviewExpanded && settledExpansion == false
+        let collapseLimit = isProfilePreviewExpanded ? nil : collapseStartFrame.map { $0.height - chromeHeight }
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            profileSummary
+                .padding(.top, 18)
+            switchSection
+                .padding(.top, 18)
+            actionSection
+                .padding(.vertical, 14)
+            messagesSection
+            Divider()
+            previewSection
+                .padding(.top, 14)
+                .frame(maxHeight: isProfilePreviewExpanded ? .infinity : nil, alignment: .top)
+            supportFooter
+                .padding(.top, 14)
         }
+        .padding(.horizontal, 24)
+        .padding(.top, 24)
+        .padding(.bottom, isProfilePreviewExpanded ? 20 : 50)
+        .frame(width: isProfilePreviewExpanded ? nil : Layout.minWidth)
+        .fixedSize(horizontal: false, vertical: !isProfilePreviewExpanded)
+        .onGeometryChange(for: CGFloat.self) { geometry in
+            isProfilePreviewExpanded ? 0 : ceil(geometry.size.height)
+        } action: { height in
+            collapsedContentHeight = height
+        }
+        .frame(
+            maxWidth: locked ? nil : .infinity,
+            minHeight: locked ? nil : 0,
+            maxHeight: locked ? nil : (collapseLimit ?? .infinity),
+            alignment: .topLeading
+        )
         .background(Color(nsColor: .windowBackgroundColor))
         .background(
             WindowReader(window: $hostingWindow) { window in
-                configureWindow(window, expanded: isProfilePreviewExpanded, animate: false)
+                configureWindow(window, height: collapsedContentHeight, animate: false)
             }
         )
         .frame(
             minWidth: Layout.minWidth,
             idealWidth: Layout.idealWidth,
-            minHeight: isProfilePreviewExpanded ? Layout.expandedMinHeight : nil,
-            idealHeight: isProfilePreviewExpanded ? preferredExpandedWindowSize.height : nil
+            minHeight: minimumHeight,
+            idealHeight: isProfilePreviewExpanded ? preferredContentHeight : nil
         )
-        .onChange(of: isProfilePreviewExpanded) { _, isExpanded in
+        .onChange(of: collapsedContentHeight) { _, height in
             guard let hostingWindow else { return }
-            if !isExpanded {
-                rememberExpandedWindowSize(hostingWindow)
+            if height > 0 && settledExpansion == true && collapseStartFrame == nil {
+                collapseStartFrame = hostingWindow.frame
             }
-            configureWindow(hostingWindow, expanded: isExpanded, animate: true)
+            configureWindow(hostingWindow, height: height, animate: settledExpansion != nil && !reduceMotion)
+        }
+        .onChange(of: viewModel.errorMessage ?? viewModel.successMessage) { _, message in
+            if let message {
+                AccessibilityNotification.Announcement(message).post()
+            }
         }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(String(localized: "app.title"))
-                .font(.largeTitle.weight(.semibold))
-                .accessibilityIdentifier("appTitle")
-            Text(String(localized: "app.subtitle"))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 12) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 56, height: 56)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(String(localized: "app.title"))
+                    .font(.largeTitle.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("appTitle")
+                Text(String(localized: "app.subtitle"))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("appSubtitle")
+            }
+        }
+    }
+
+    private var profileSummary: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(String(localized: "status.current_manager"))
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("currentManagerHeading")
+                    Text(viewModel.activeManager.displayName)
+                        .font(.title.weight(.semibold))
+                        .accessibilityIdentifier("activeManagerValue")
+                }
+                if viewModel.hasPendingChanges {
+                    Image(systemName: "arrow.forward")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(viewModel.activeManager.isSwitchable
+                            ? String(localized: "status.proposed")
+                            : String(localized: "badge.selected"))
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Text(viewModel.selectedTarget.displayName)
+                            .font(.title.weight(.semibold))
+                            .accessibilityIdentifier("proposedManagerValue")
+                    }
+                }
+                Spacer(minLength: 0)
+                Button(action: viewModel.reloadFromDisk) {
+                    Label(String(localized: "action.reload"), systemImage: "arrow.clockwise")
+                }
+                .help(String(localized: "action.reload.help"))
+                .keyboardShortcut("r", modifiers: .command)
+                .accessibilityIdentifier("reloadButton")
+            }
+            Divider()
+            HStack(spacing: 10) {
+                Image(systemName: "doc.text")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(String(localized: "profile.file"))
+                    .fontWeight(.medium)
+                    .accessibilityIdentifier("profileFileLabel")
+                Text(verbatim: viewModel.profilePath)
+                    .font(.callout.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .help(viewModel.profilePath)
+                    .accessibilityIdentifier("profilePathValue")
+            }
+        }
+        .padding(18)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var switchSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(String(localized: "switch.section"))
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .top, spacing: 14) {
+                packageManagerCards
+            }
             Text(String(localized: "app.profile_helper"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var statusCard: some View {
-        HStack(alignment: .center, spacing: 18) {
-            Image(systemName: statusSymbol)
-                .font(.system(size: 36, weight: .semibold))
-                .foregroundStyle(statusColor)
-                .frame(width: 56, height: 56)
-                .background(statusColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(String(localized: "status.current_manager"))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("currentManagerHeading")
-                Text(viewModel.activeManager.displayName)
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
-                    .accessibilityIdentifier("activeManagerValue")
-                Text(
-                    String(
-                        format: String(localized: "status.detected_from"),
-                        viewModel.profilePath
-                    )
-                )
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer()
-
-            StatusBadge(
-                title: viewModel.hasPendingChanges
-                    ? String(localized: "status.pending")
-                    : String(localized: "status.no_pending"),
-                systemImage: viewModel.hasPendingChanges ? "clock.arrow.circlepath" : "checkmark.circle.fill",
-                tint: viewModel.hasPendingChanges ? .orange : .green
-            )
-        }
-        .padding(18)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var profileRow: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "doc.text")
-                .foregroundStyle(.secondary)
-            Text(String(localized: "profile.file"))
-                .font(.headline)
-                .accessibilityIdentifier("profileFileLabel")
-            Text(viewModel.profilePath)
-                .font(.callout.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .accessibilityIdentifier("profilePathValue")
-            Spacer()
-        }
-        .padding(.horizontal, 2)
-    }
-
-    private var switchSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(String(localized: "switch.section"))
-                .font(.title3.weight(.semibold))
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 14) {
-                    packageManagerCards
-                }
-
-                VStack(spacing: 14) {
-                    packageManagerCards
-                }
-            }
         }
     }
 
@@ -195,101 +223,127 @@ struct ContentView: View {
 
     private var actionSection: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 12) {
+            HStack(spacing: 12) {
+                selectionSummary
+                Spacer(minLength: 8)
                 actionButtons
-                Spacer()
             }
+            VStack(alignment: .leading, spacing: 8) {
+                selectionSummary
+                HStack(spacing: 12) { actionButtons }
+            }
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 10) {
-                actionButtons
+    @ViewBuilder
+    private var selectionSummary: some View {
+        if viewModel.successMessage == nil {
+            Label {
+                Text(viewModel.hasPendingChanges
+                    ? String(localized: "notice.backup")
+                    : String(localized: "notice.selection"))
+            } icon: {
+                Image(systemName: viewModel.hasPendingChanges ? "clock.arrow.circlepath" : "hand.point.up.left")
             }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("selectionSummary")
         }
     }
 
     @ViewBuilder
     private var actionButtons: some View {
-        Button(action: viewModel.applySelection) {
-            Label(viewModel.primaryButtonTitle, systemImage: "arrow.triangle.2.circlepath")
-                .fixedSize(horizontal: false, vertical: true)
+        if viewModel.hasPendingChanges, viewModel.activeManager.isSwitchable {
+            Button(String(localized: "action.cancel_selection")) {
+                viewModel.selectTarget(viewModel.activeManager)
+            }
+            .help(String(localized: "action.cancel_selection.help"))
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("cancelSelection")
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
-        .disabled(!viewModel.canApply)
-        .accessibilityIdentifier("applyButton")
-
-        Button(action: viewModel.reloadFromDisk) {
-            Label(String(localized: "action.reload"), systemImage: "arrow.clockwise")
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .controlSize(.large)
-        .accessibilityIdentifier("reloadButton")
+        Button(viewModel.primaryButtonTitle, action: viewModel.applySelection)
+            .buttonStyle(.borderedProminent)
+            .tint(viewModel.canApply ? Color.accentColor : Color.secondary)
+            .controlSize(.large)
+            .disabled(!viewModel.canApply)
+            .help(viewModel.canApply
+                ? String(localized: "action.apply.help")
+                : String(localized: "action.no_changes.help"))
+            .accessibilityIdentifier("applyButton")
     }
 
     @ViewBuilder
     private var messagesSection: some View {
-        VStack(spacing: 10) {
-            RestartNotice()
-                .accessibilityIdentifier("restartNotice")
-
-            if let successMessage = viewModel.successMessage {
-                AlertCard(message: successMessage, systemImage: "checkmark.circle.fill", tint: .green)
-                    .accessibilityIdentifier("successBanner")
-            }
-
-            if let errorMessage = viewModel.errorMessage {
-                AlertCard(message: errorMessage, systemImage: "exclamationmark.triangle.fill", tint: .red)
-            }
-
-            if !viewModel.warnings.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(viewModel.warnings, id: \.self) { warning in
-                        Label(warning, systemImage: "exclamationmark.triangle")
-                            .font(.callout)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .foregroundStyle(.orange)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            }
+        if let error = viewModel.errorMessage {
+            AlertCard(message: error, systemImage: "exclamationmark.circle.fill", tint: .red)
+                .accessibilityIdentifier("errorBanner")
+        } else if let success = viewModel.successMessage {
+            AlertCard(message: success, systemImage: "checkmark.circle.fill", tint: .green)
+                .accessibilityIdentifier("successBanner")
+        }
+        if !viewModel.warnings.isEmpty {
+            AlertCard(
+                message: viewModel.warnings.joined(separator: "\n"),
+                systemImage: "exclamationmark.triangle.fill",
+                tint: .orange
+            )
+            .accessibilityIdentifier("profileWarnings")
         }
     }
 
-    private func previewSection(minHeight: CGFloat) -> some View {
-        DisclosureGroup(isExpanded: $isProfilePreviewExpanded) {
-            VStack(alignment: .leading, spacing: 12) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 16) {
-                        Spacer()
-                        previewPicker
-                    }
-
-                    previewPicker
-                        .frame(maxWidth: .infinity)
+    private var previewSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    previewHeading
+                    Spacer()
+                    if isProfilePreviewExpanded { previewPicker }
                 }
-
+                VStack(alignment: .leading, spacing: 8) {
+                    previewHeading
+                    if isProfilePreviewExpanded { previewPicker }
+                }
+            }
+            if isProfilePreviewExpanded {
                 ProfilePreview(
                     mode: profilePreviewMode,
                     content: viewModel.selectedPreviewText,
                     currentContent: viewModel.currentContents
                 )
             }
-            .padding(.top, 10)
-        } label: {
-            previewHeading
         }
-        .frame(
-            minHeight: isProfilePreviewExpanded ? minHeight : nil,
-            maxHeight: nil,
-            alignment: .topLeading
-        )
-        .accessibilityIdentifier("profilePreviewDisclosure")
     }
 
     private var previewHeading: some View {
-        Text(String(localized: "preview.section"))
-            .font(.title3.weight(.semibold))
-            .accessibilityIdentifier("previewHeading")
+        Button {
+            // Capture the frame before SwiftUI swaps the layout and footer padding.
+            if isProfilePreviewExpanded, let hostingWindow {
+                collapseStartFrame = hostingWindow.frame
+            }
+            isProfilePreviewExpanded.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isProfilePreviewExpanded ? "chevron.down" : "chevron.forward")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 12)
+                Text(String(localized: "preview.section"))
+                    .font(.title3.weight(.semibold))
+                    .accessibilityIdentifier("previewHeading")
+            }
+            .frame(minHeight: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isProfilePreviewExpanded
+            ? String(localized: "preview.collapse.help")
+            : String(localized: "preview.expand.help"))
+        .accessibilityLabel(String(localized: "preview.section"))
+        .accessibilityValue(isProfilePreviewExpanded
+            ? String(localized: "access.expanded")
+            : String(localized: "access.collapsed"))
+        .accessibilityIdentifier("profilePreviewDisclosure")
     }
 
     private var supportFooter: some View {
@@ -299,11 +353,10 @@ struct ContentView: View {
                 Text(String(localized: "support.development"))
             }
             .font(.callout)
+            .help(String(localized: "support.open_link"))
             .accessibilityLabel(String(localized: "support.open_link"))
             .accessibilityIdentifier("supportLink")
         }
-        .padding(.top, 2)
-        .padding(.bottom, isProfilePreviewExpanded ? 12 : 50)
     }
 
     private var previewPicker: some View {
@@ -314,7 +367,8 @@ struct ContentView: View {
         }
         .labelsHidden()
         .pickerStyle(.segmented)
-        .frame(minWidth: 480, idealWidth: 560)
+        .fixedSize(horizontal: true, vertical: false)
+        .help(String(localized: "preview.picker.help"))
         .accessibilityLabel(String(localized: "access.preview_picker"))
         .accessibilityIdentifier("previewModePicker")
     }
@@ -330,58 +384,74 @@ struct ContentView: View {
         }
     }
 
-    private var statusSymbol: String {
-        switch viewModel.activeManager {
-        case .homebrew:
-            return "mug.fill"
-        case .macPorts:
-            return "shippingbox.fill"
-        case .mixed:
-            return "exclamationmark.triangle.fill"
-        case .unknown:
-            return "questionmark.circle.fill"
-        }
+    private var chromeHeight: CGFloat {
+        hostingWindow.map(Layout.chromeHeight(of:)) ?? 0
     }
 
-    private var statusColor: Color {
-        switch viewModel.activeManager {
-        case .homebrew:
-            return .blue
-        case .macPorts:
-            return .teal
-        case .mixed:
-            return .orange
-        case .unknown:
-            return .secondary
-        }
+    private var minimumContentHeight: CGFloat? {
+        guard isProfilePreviewExpanded, settledExpansion == true, let hostingWindow else { return nil }
+        return Layout.minimumExpandedSize(for: hostingWindow).height - chromeHeight
     }
 
-    private func configureWindow(_ window: NSWindow, expanded: Bool, animate: Bool) {
+    private var preferredContentHeight: CGFloat {
+        max(minimumContentHeight ?? 0, preferredExpandedWindowSize.height - chromeHeight)
+    }
+
+    private func configureWindow(_ window: NSWindow, height: CGFloat, animate: Bool) {
         DispatchQueue.main.async {
+            let expanded = height == 0
+            guard expanded == isProfilePreviewExpanded, height == collapsedContentHeight else { return }
+
+            // Both SwiftUI and AppKit must allow intermediate sizes until the resize finishes.
+            let target: NSRect
             if expanded {
                 window.styleMask.insert(.resizable)
-                window.minSize = NSSize(width: Layout.minWidth, height: Layout.expandedMinHeight)
                 window.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-                resize(window, to: expandedFrame(for: window), animate: animate)
+                target = expandedFrame(for: window)
             } else {
-                window.minSize = Layout.collapsedWindowSize
-                window.maxSize = Layout.collapsedWindowSize
-                window.styleMask.remove(.resizable)
-                resize(window, to: Layout.collapsedWindowSize, animate: animate)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    guard !self.isProfilePreviewExpanded else { return }
-                    window.minSize = Layout.collapsedWindowSize
-                    window.maxSize = Layout.collapsedWindowSize
+                let frameHeight = height + Layout.chromeHeight(of: window)
+                let start = collapseStartFrame ?? window.frame
+                target = NSRect(x: start.minX, y: start.maxY - frameHeight,
+                                width: Layout.minWidth, height: frameHeight)
+            }
+
+            func finishResize() {
+                guard expanded == isProfilePreviewExpanded, height == collapsedContentHeight else { return }
+                if expanded {
+                    window.minSize = Layout.minimumExpandedSize(for: window)
+                } else {
                     window.styleMask.remove(.resizable)
-                    resize(window, to: Layout.collapsedWindowSize, animate: false)
+                    window.minSize = target.size
+                    window.maxSize = target.size
+                    if let start = collapseStartFrame {
+                        expandedWindowWidth = Double(start.width)
+                        expandedWindowHeight = Double(start.height)
+                    }
                 }
+                settledExpansion = expanded
+                collapseStartFrame = nil
+            }
+
+            if animate && window.frame != target {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = window.animationResizeTime(target)
+                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    window.animator().setFrame(target, display: true)
+                } completionHandler: {
+                    finishResize()
+                }
+            } else {
+                if window.frame != target {
+                    window.setFrame(target, display: true)
+                }
+                finishResize()
             }
         }
     }
 
     private var preferredExpandedWindowSize: NSSize {
         NSSize(
-            width: max(CGFloat(expandedWindowWidth), Layout.defaultExpandedWindowSize.width),
+            width: max(CGFloat(expandedWindowWidth), Layout.minWidth),
             height: max(CGFloat(expandedWindowHeight), Layout.defaultExpandedWindowSize.height)
         )
     }
@@ -407,36 +477,6 @@ struct ContentView: View {
             width: targetWidth,
             height: screenFrame.height
         )
-    }
-
-    private func rememberExpandedWindowSize(_ window: NSWindow) {
-        guard window.styleMask.contains(.resizable) else { return }
-        expandedWindowWidth = Double(max(window.frame.width, Layout.defaultExpandedWindowSize.width))
-        expandedWindowHeight = Double(max(window.frame.height, Layout.defaultExpandedWindowSize.height))
-    }
-
-    private func resize(_ window: NSWindow, to targetSize: NSSize, animate: Bool) {
-        guard abs(window.frame.width - targetSize.width) > 1
-            || abs(window.frame.height - targetSize.height) > 1 else {
-            return
-        }
-
-        var newFrame = window.frame
-        let heightDelta = targetSize.height - newFrame.height
-        newFrame.origin.y -= heightDelta
-        newFrame.size = targetSize
-        window.setFrame(newFrame, display: true, animate: animate)
-    }
-
-    private func resize(_ window: NSWindow, to targetFrame: NSRect, animate: Bool) {
-        guard abs(window.frame.origin.x - targetFrame.origin.x) > 1
-            || abs(window.frame.origin.y - targetFrame.origin.y) > 1
-            || abs(window.frame.width - targetFrame.width) > 1
-            || abs(window.frame.height - targetFrame.height) > 1 else {
-            return
-        }
-
-        window.setFrame(targetFrame, display: true, animate: animate)
     }
 }
 
@@ -478,95 +518,60 @@ private struct PackageManagerCard: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
                     Image(systemName: symbolName)
-                        .font(.system(size: 30, weight: .semibold))
+                        .font(.title2.weight(.medium))
                         .foregroundStyle(tint)
-                        .frame(width: 48, height: 48)
-                        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-
-                    Spacer()
-
-                    VStack(alignment: .trailing, spacing: 6) {
-                        if isActive {
-                            StatusBadge(
-                                title: String(localized: "badge.active"),
-                                systemImage: "checkmark.seal.fill",
-                                tint: .green
-                            )
-                        }
-                        if isSelected {
-                            StatusBadge(
-                                title: String(localized: "badge.selected"),
-                                systemImage: "target",
-                                tint: .accentColor
-                            )
-                        }
-                        if !isInstalled {
-                            StatusBadge(
-                                title: String(localized: "badge.not_installed"),
-                                systemImage: "xmark.circle.fill",
-                                tint: .red
-                            )
-                        }
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 5) {
+                        .frame(width: 42, height: 42)
+                        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityHidden(true)
                     Text(choice.displayName)
                         .font(.title2.weight(.semibold))
-                    Text(description)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if isActive {
+                        Label(String(localized: "badge.active"), systemImage: "checkmark.seal.fill")
+                            .font(.caption.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .foregroundStyle(.green)
+                            .background(Color.green.opacity(0.12), in: Capsule())
+                    }
+                }
+                Text(description)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !isInstalled {
+                    Label(String(localized: "badge.not_installed"), systemImage: "exclamationmark.triangle")
+                        .font(.callout.weight(.medium))
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
             .padding(16)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.08), lineWidth: isSelected ? 2 : 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.065) : Color.primary.opacity(0.025),
+                in: RoundedRectangle(cornerRadius: 12)
             )
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor : Color.primary.opacity(0.22),
+                        lineWidth: isSelected ? 2 : 1
+                    )
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(isActive
+            ? String(localized: "card.active.help")
+            : String(localized: "card.select.help"))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var tint: Color {
-        choice == .homebrew ? .blue : .teal
-    }
-}
-
-private struct StatusBadge: View {
-    let title: String
-    let systemImage: String
-    let tint: Color
-
-    var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(.caption.weight(.semibold))
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .foregroundStyle(tint)
-            .background(tint.opacity(0.12), in: Capsule())
-    }
-}
-
-private struct RestartNotice: View {
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "terminal")
-                .font(.title3.weight(.semibold))
-            Text(String(localized: "notice.restart"))
-                .font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-        }
-        .padding(14)
-        .foregroundStyle(.orange)
-        .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+        choice == .homebrew ? .orange : .blue
     }
 }
 
@@ -576,17 +581,19 @@ private struct AlertCard: View {
     let tint: Color
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: systemImage)
-                .font(.title3.weight(.semibold))
-            Text(message)
+                .foregroundStyle(tint)
+            Text(verbatim: message)
                 .font(.callout.weight(.medium))
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer()
+                .textSelection(.enabled)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .foregroundStyle(tint)
-        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+        .padding(.bottom, 12)
     }
 }
 

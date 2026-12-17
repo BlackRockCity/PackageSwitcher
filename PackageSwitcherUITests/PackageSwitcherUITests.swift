@@ -23,7 +23,9 @@ final class PackageSwitcherUITests: XCTestCase {
         XCTAssertTrue(app.buttons["homebrewCard"].exists)
         XCTAssertTrue(app.buttons["macPortsCard"].exists)
         XCTAssertTrue(app.buttons["applyButton"].exists)
-        XCTAssertTrue(app.descendants(matching: .any)["restartNotice"].exists)
+        XCTAssertTrue(app.staticTexts["appSubtitle"].exists)
+        XCTAssertTrue(app.buttons["reloadButton"].exists)
+        XCTAssertTrue(app.buttons["profilePreviewDisclosure"].exists)
         XCTAssertTrue(app.links["supportLink"].exists)
     }
 }

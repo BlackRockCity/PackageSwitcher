@@ -75,7 +75,7 @@ final class PackageSwitcherViewModel: ObservableObject {
         case .preview:
             return previewContents.isEmpty ? String(localized: "empty.preview") : previewContents
         case .diff:
-            return diffText(from: currentContents, to: previewContents)
+            return Self.diffText(from: currentContents, to: previewContents)
         }
     }
 
@@ -130,22 +130,22 @@ final class PackageSwitcherViewModel: ObservableObject {
         previewContents = PackageSwitcherService.previewContent(for: selectedTarget, currentContent: currentContents)
     }
 
-    private func diffText(from old: String, to new: String) -> String {
+    static func diffText(from old: String, to new: String) -> String {
         if old == new {
             return String(localized: "empty.diff")
         }
 
-        let oldLines = old.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let newLines = new.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let oldLines = old.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let newLines = new.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let changes = newLines.difference(from: oldLines)
+        guard !changes.isEmpty else { return String(localized: "empty.diff") }
 
-        var output: [String] = []
-        output.append(String(localized: "diff.current_header"))
-        output.append(String(localized: "diff.preview_header"))
-
-        for line in oldLines where !newLines.contains(line) {
+        var output = [String(localized: "diff.current_header"), String(localized: "diff.preview_header")]
+        // The separate change arrays preserve file order, including duplicate lines.
+        for case let .remove(_, line, _) in changes.removals {
             output.append("- \(line)")
         }
-        for line in newLines where !oldLines.contains(line) {
+        for case let .insert(_, line, _) in changes.insertions {
             output.append("+ \(line)")
         }
 

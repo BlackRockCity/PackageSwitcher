@@ -91,10 +91,11 @@ PackageSwitcher does not use managed block markers and does not modify `.zprofil
 - Light and dark mode support
 - Localized status, warning, error, success, and accessibility text
 - Support link in the app and About window
+- **PackageSwitcher > Check for Updates…** checks GitHub for a newer stable release only when you ask. You can view release notes, download the app ZIP in your browser, or choose **Later**. PackageSwitcher never installs updates automatically.
 
 ## Installation
 
-v1.0.1 release is in this repository. Download, unzip, move it to your applications directory, and right click to open it. 
+Download the PackageSwitcher app ZIP from [GitHub Releases](https://github.com/BlackRockCity/PackageSwitcher/releases/latest) or choose **Download ZIP** in the update window. Quit PackageSwitcher, unzip the download, and move PackageSwitcher to Applications, replacing the previous copy if prompted.
 
 Alternatively, build PackageSwitcher from source using Xcode.
 
@@ -196,6 +197,10 @@ xcodebuild \
   -configuration Debug \
   build
 ```
+
+### Publishing Updates
+
+Use a GitHub release tag matching the app version, such as `v1.0.2`. Attach the built app as `PackageSwitcher-1.0.2.zip` and publish the release as the latest stable version. GitHub's automatically generated source archives are not app downloads.
 
 ## Support
 

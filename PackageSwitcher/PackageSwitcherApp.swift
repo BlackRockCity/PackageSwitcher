@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct PackageSwitcherApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var updateRequest = 0
 
     var body: some Scene {
         WindowGroup {
@@ -28,7 +29,7 @@ struct PackageSwitcherApp: App {
         }
         .defaultSize(width: 900, height: 900)
         .commands {
-            AboutCommands()
+            AppCommands(updateRequest: $updateRequest)
         }
 
         Window(String(localized: "about.title"), id: "about") {
@@ -36,26 +37,101 @@ struct PackageSwitcherApp: App {
         }
         .defaultSize(width: 420, height: 360)
         .windowResizability(.contentSize)
+
+        Window(String(localized: "updates.title"), id: "updates") {
+            UpdateView(request: $updateRequest)
+        }
+        .windowResizability(.contentSize)
     }
 }
 
-private struct AboutCommands: Commands {
+private struct AppCommands: Commands {
     @Environment(\.openWindow) private var openWindow
+    @Binding var updateRequest: Int
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
             Button(String(localized: "about.menu")) {
                 openWindow(id: "about")
             }
+            Button(String(localized: "updates.menu")) {
+                updateRequest += 1
+                openWindow(id: "updates")
+            }
+            .accessibilityIdentifier("checkForUpdates")
+        }
+    }
+}
+
+private struct UpdateView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var request: Int
+    @State private var result: Result<UpdateChecker.Result, Error>?
+
+    private var dismissTitle: String {
+        if case .success(.available) = result { return String(localized: "updates.later") }
+        return String(localized: "updates.close")
+    }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 64, height: 64)
+                .accessibilityHidden(true)
+            Text(String(format: String(localized: "updates.installed"), UpdateChecker.installedVersion))
+                .foregroundStyle(.secondary)
+            switch result {
+            case nil:
+                ProgressView(String(localized: "updates.checking"))
+                    .progressViewStyle(.linear)
+            case .success(.current):
+                Text(String(localized: "updates.current"))
+                    .font(.headline)
+            case let .success(.available(version, releaseURL, downloadURL)):
+                Text(String(format: String(localized: "updates.available"), version))
+                    .font(.headline)
+                if let downloadURL {
+                    Link(String(localized: "updates.download"), destination: downloadURL)
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("downloadUpdateZIP")
+                }
+                Link(String(localized: "updates.release_notes"), destination: releaseURL)
+                    .accessibilityIdentifier("viewReleaseNotes")
+            case .failure:
+                Text(String(localized: "updates.failed"))
+                Button(String(localized: "updates.retry")) {
+                    request += 1
+                }
+                Link(String(localized: "updates.github"), destination: UpdateChecker.releasesURL)
+            }
+            Button(dismissTitle) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("dismissUpdate")
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .frame(width: 400)
+        .fixedSize(horizontal: false, vertical: true)
+        .task(id: request) {
+            // Restoring a window on launch must not initiate a network request.
+            guard request > 0 else {
+                dismiss()
+                return
+            }
+            result = nil
+            do {
+                let response = try await UpdateChecker.check()
+                guard !Task.isCancelled else { return }
+                result = .success(response)
+            } catch {
+                if !Task.isCancelled { result = .failure(error) }
+            }
         }
     }
 }
 
 private struct AboutView: View {
-    private var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1"
-    }
-
     var body: some View {
         VStack(spacing: 16) {
             Image(nsImage: NSApp.applicationIconImage)
@@ -68,7 +144,7 @@ private struct AboutView: View {
                 Text(
                     String(
                         format: String(localized: "about.version"),
-                        version
+                        UpdateChecker.installedVersion
                     )
                 )
                 .foregroundStyle(.secondary)
@@ -80,6 +156,7 @@ private struct AboutView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Link(AppLinks.support.absoluteString, destination: AppLinks.support)
+                .help(String(localized: "support.open_link"))
                 .accessibilityLabel(String(localized: "support.open_link"))
 
             Text(String(localized: "about.license"))
