@@ -7,8 +7,15 @@
   <code>.bash_profile</code> between Homebrew and MacPorts.
 </p>
 
+## What's New in v1.0.2
 
+[Download PackageSwitcher v1.0.2 (ZIP)](https://github.com/BlackRockCity/PackageSwitcher/releases/download/v1.0.2/PackageSwitcher-1.0.2.zip) · [Release notes](https://github.com/BlackRockCity/PackageSwitcher/releases/tag/v1.0.2)
 
+- Choose **PackageSwitcher → Check for Updates…** to view release notes and download the latest ZIP.
+- See which manager is active and which one you've selected. Use **Cancel Selection** to discard a pending switch.
+- **Current Profile** and **Preview After Applying** now show line numbers, with clearer contrast and smoother horizontal scrolling for long lines. **Diff** handles repeated lines more accurately.
+- Collapsing the preview now gives you a more compact window with a smoother transition.
+- New tooltips explain the controls, with improved accessibility and translations across all ten languages.
 
 ## Overview
 
@@ -91,7 +98,6 @@ PackageSwitcher does not use managed block markers and does not modify `.zprofil
 - Light and dark mode support
 - Localized status, warning, error, success, and accessibility text
 - Support link in the app and About window
-- **PackageSwitcher > Check for Updates…** checks GitHub for a newer stable release only when you ask. You can view release notes, download the app ZIP in your browser, or choose **Later**. PackageSwitcher never installs updates automatically.
 
 ## Installation
 
